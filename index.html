@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visor GPX + DEM Chile — desnivel positivo y negativo</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/geotiff@2.1.3/dist-browser/geotiff.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/proj4@2.11.0/dist/proj4.js"></script>
+<style>
+  :root{
+    --bg:#f4f5f7; --panel:#fff; --ink:#1d2430; --muted:#5f6b7a; --line:#dfe3e8;
+    --accent:#1f6feb; --up:#1a7f37; --down:#c2410c;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;font:13px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+  #app{display:grid;grid-template-columns:340px 1fr;height:100vh}
+  aside{background:var(--panel);border-right:1px solid var(--line);overflow-y:auto;padding:14px 14px 30px}
+  main{display:grid;grid-template-rows:minmax(260px,52vh) minmax(200px,28vh) auto;overflow-y:auto;min-width:0}
+  h1{font-size:16px;margin:0 0 2px}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:12px}
+  h2{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:16px 0 6px}
+  .drop{border:2px dashed var(--line);border-radius:8px;padding:14px;text-align:center;color:var(--muted);cursor:pointer;transition:.15s}
+  .drop:hover,.drop.over{border-color:var(--accent);color:var(--accent);background:#f0f6ff}
+  label{display:block;margin:4px 0}
+  .row{display:flex;gap:8px;align-items:center}
+  .row > *{flex:1}
+  input[type=number],input[type=text],select{width:100%;padding:5px 7px;border:1px solid var(--line);border-radius:6px;font:inherit}
+  button{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}
+  button:hover{border-color:var(--accent);color:var(--accent)}
+  button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  button.primary:hover{filter:brightness(1.1);color:#fff}
+  .hint{color:var(--muted);font-size:11.5px;margin-top:4px}
+  .box{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fafbfc}
+  #status{margin-top:10px;font-size:12px;color:var(--muted);min-height:18px}
+  #status.err{color:#b42318}
+  .trk{display:grid;grid-template-columns:auto auto 1fr auto;gap:6px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--line)}
+  .trk.sel{background:#eef5ff}
+  .trk .name{font:inherit;font-weight:600;min-width:0;width:100%;padding:2px 4px;border:1px solid transparent;border-radius:4px;background:transparent;text-overflow:ellipsis}
+  .trk .name:hover{border-color:var(--line)}
+  .trk .name:focus{border-color:var(--accent);background:#fff;outline:none}
+  .trk .meta{grid-column:3/5;color:var(--muted);font-size:11.5px;cursor:pointer}
+  .trk input[type=color]{width:22px;height:22px;padding:0;border:none;background:none;cursor:pointer}
+  .trk .acts button{padding:2px 6px;font-size:12px}
+  .up{color:var(--up);font-weight:600}.down{color:var(--down);font-weight:600}
+  #map{min-height:260px}
+  #profileWrap{background:var(--panel);border-top:1px solid var(--line);padding:6px 10px 4px;position:relative;min-height:200px}
+  #profileWrap .opts{position:absolute;right:14px;top:6px;font-size:12px;display:flex;gap:12px;z-index:2;background:rgba(255,255,255,.85);padding:2px 6px;border-radius:6px}
+  #profileWrap .opts label{display:inline-flex;gap:4px;margin:0}
+  #tableWrap{background:var(--panel);border-top:1px solid var(--line);padding:10px;overflow-x:auto}
+  table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+  th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+  th{font-size:11.5px;color:var(--muted);font-weight:600;background:#fafbfc;position:sticky;top:0}
+  th:first-child,td:first-child{text-align:left}
+  td .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}
+  tr.sel td{background:#eef5ff}
+  .empty{color:var(--muted);text-align:center;padding:20px}
+  details summary{cursor:pointer;color:var(--muted);font-size:12px;margin-top:14px}
+  details p{font-size:12px;color:var(--muted);margin:6px 0}
+  .leaflet-tooltip.trk-tip{font-weight:600}
+  @media (max-width:900px){#app{grid-template-columns:1fr;height:auto}aside{border-right:none}}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <h1>Visor GPX + DEM Chile</h1>
+    <div class="sub">Compara tracks y calcula desnivel positivo (D+) y negativo (D−) con la elevación GPS y con un DEM.</div>
+    <div class="hint">🔒 Tus archivos GPX y GeoTIFF se procesan solo en tu navegador: nunca se suben a ningún servidor.</div>
+
+    <h2>1 · Tracks GPX</h2>
+    <div class="drop" id="drop">Arrastra aquí uno o varios <b>.gpx</b><br>o haz clic para elegir</div>
+    <input type="file" id="gpxInput" accept=".gpx,application/gpx+xml" multiple hidden>
+
+    <h2>2 · Modelo digital de elevación</h2>
+    <div class="box">
+      <label><input type="radio" name="demSrc" value="terrarium" checked> <b>Terrarium (AWS Open Data)</b> — global, en línea</label>
+      <div class="row" style="margin:2px 0 6px 22px">
+        <span style="flex:0 0 auto">Zoom</span>
+        <select id="zoom">
+          <option value="11">11 (~60 m/píxel)</option>
+          <option value="12">12 (~30 m/píxel)</option>
+          <option value="13" selected>13 (~15 m/píxel)</option>
+          <option value="14">14 (~8 m/píxel)</option>
+          <option value="15">15 (~4 m/píxel)</option>
+        </select>
+      </div>
+      <label><input type="radio" name="demSrc" value="tiff" id="tiffRadio" disabled> <b>GeoTIFF local</b> (ALOS 12,5 m, Copernicus GLO-30, NASADEM, REMA…)</label>
+      <div style="margin-left:22px">
+        <input type="file" id="tiffInput" accept=".tif,.tiff,image/tiff">
+        <div class="row" style="margin-top:4px">
+          <input type="text" id="epsgInput" placeholder="EPSG o cadena proj4 (opcional)">
+        </div>
+        <div class="hint" id="tiffInfo">CRS soportados: EPSG:4326, UTM WGS84 (326xx/327xx), SIRGAS 2000 UTM (319xx), SIRGAS‑Chile UTM (5361/5362), 3857, 3031.</div>
+      </div>
+    </div>
+
+    <h2>3 · Parámetros</h2>
+    <div class="row">
+      <label>Paso de muestreo DEM (m)<input type="number" id="step" value="20" min="1" max="500" step="1"></label>
+      <label>Umbral histéresis (m)<input type="number" id="thr" value="3" min="0" max="50" step="0.5"></label>
+    </div>
+    <div class="hint">El DEM se muestrea cada <i>paso</i> metros a lo largo del track. El umbral ignora oscilaciones menores (ruido); 0 = suma bruta.</div>
+
+    <h2>4 · Comparar con ruta planificada</h2>
+    <div class="row">
+      <label>Ruta de referencia<select id="refSel"><option value="">— ninguna —</option></select></label>
+      <label style="flex:0 0 110px">Tolerancia (m)<input type="number" id="tol" value="50" min="5" max="1000" step="5"></label>
+    </div>
+    <div class="hint">Un tramo de la ruta cuenta como <b>realizado</b> si el track pasó a menos de la tolerancia. Al seleccionar un track se marcan en el mapa los tramos <span style="color:#d00;font-weight:600">omitidos</span> de la ruta y los tramos del track <span style="color:#6b21a8;font-weight:600">fuera de ruta</span>. No se verifica el sentido de recorrido.</div>
+
+    <h2>Tracks cargados</h2>
+    <div id="trkList"><div class="empty">Sin tracks todavía</div></div>
+    <div class="row" style="margin-top:10px">
+      <button id="btnFit">Encuadrar todo</button>
+      <button id="btnCsv">Exportar CSV</button>
+      <button id="btnClear">Quitar todo</button>
+    </div>
+    <div id="status"></div>
+
+    <details>
+      <summary>Notas sobre los DEM</summary>
+      <p><b>Terrarium</b> (Mapzen/AWS «elevation-tiles-prod») combina SRTM, GMTED, ETOPO1 y otros. En Chile continental la resolución efectiva ronda 30–90 m; en la Antártica es mucho más gruesa, conviene usar <b>REMA</b> (EPSG:3031) como GeoTIFF.</p>
+      <p>Para Chile se recomienda un GeoTIFF de <b>Copernicus GLO‑30</b>, <b>ALOS PALSAR RTC 12,5 m</b> o <b>NASADEM</b>, recortado al área de estudio. El archivo se lee de forma parcial (por bloques), por lo que puede ser grande.</p>
+      <p>Las alturas GPS suelen ser ortométricas (EGM96) y algunos DEM son elipsoidales (p. ej. REMA): eso afecta el sesgo GPS−DEM, pero casi no afecta D+ ni D−.</p>
+    </details>
+  </aside>
+
+  <main>
+    <div id="map"></div>
+    <div id="profileWrap">
+      <div class="opts">
+        <label><input type="checkbox" id="showDem" checked> DEM</label>
+        <label><input type="checkbox" id="showGps" checked> GPS</label>
+      </div>
+      <canvas id="profile"></canvas>
+    </div>
+    <div id="tableWrap">
+      <table id="tbl">
+        <thead><tr>
+          <th>Track</th><th>Distancia (km)</th>
+          <th>D+ DEM (m)</th><th>D− DEM (m)</th>
+          <th>D+ GPS (m)</th><th>D− GPS (m)</th>
+          <th>Mín DEM (m)</th><th>Máx DEM (m)</th>
+          <th>Sesgo GPS−DEM (m)</th><th>RMSE GPS−DEM (m)</th>
+          <th>Ruta realizada</th><th>Fuera de ruta</th>
+          <th>Cobertura DEM</th><th>Puntos</th>
+        </tr></thead>
+        <tbody><tr><td colspan="14" class="empty">Carga archivos GPX para ver los resultados</td></tr></tbody>
+      </table>
+    </div>
+  </main>
+</div>
+
+<script>
+'use strict';
+/* =================== Estado =================== */
+const COLORS = ['#e6194b','#1f6feb','#2e9e44','#f58231','#911eb4','#0aa5b5','#d6249f','#7a8b00','#b8860b','#008080','#9a6324','#3c3c99'];
+const state = {
+  tracks: [],
+  nextId: 1,
+  demSrc: 'terrarium',
+  zoom: 13,
+  tiff: null,
+  step: 20,
+  thr: 3,
+  selected: null,
+  version: 0,
+  refId: null,
+  tol: 50,
+};
+const $ = s => document.querySelector(s);
+const fmt = (v, d = 0) => (v == null || !Number.isFinite(v)) ? '—' : v.toLocaleString('es-CL', {minimumFractionDigits: d, maximumFractionDigits: d});
+function setStatus(msg, err = false){ const el = $('#status'); el.textContent = msg || ''; el.className = err ? 'err' : ''; }
+
+/* =================== Mapa =================== */
+const map = L.map('map', {preferCanvas: false}).setView([-38.5, -71.5], 5);
+const baseLayers = {
+  'OpenTopoMap': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {maxZoom: 17, attribution: 'Datos: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, SRTM | Estilo: © <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'}),
+  'OpenStreetMap': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}),
+  'Esri imagen satelital': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom: 19, attribution: 'Imagen: Esri, Maxar, Earthstar Geographics'}),
+};
+const hillshade = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', {maxZoom: 16, opacity: 0.45, attribution: 'Sombreado: Esri'});
+baseLayers['OpenTopoMap'].addTo(map);
+const tiffExtentLayer = L.layerGroup().addTo(map);
+L.control.layers(baseLayers, {'Sombreado (Esri)': hillshade, 'Extensión GeoTIFF': tiffExtentLayer}).addTo(map);
+L.control.scale({imperial: false}).addTo(map);
+map.attributionControl.addAttribution('Elevación: <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen Terrain Tiles (AWS)</a>');
+const hoverMarker = L.circleMarker([0, 0], {radius: 7, color: '#000', weight: 2, fillColor: '#ffeb3b', fillOpacity: 1});
+
+/* =================== Geometría =================== */
+const R_EARTH = 6371008.8, RAD = Math.PI / 180;
+function hav(a, b){
+  const dLat = (b.lat - a.lat) * RAD, dLon = (b.lon - a.lon) * RAD;
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * RAD) * Math.cos(b.lat * RAD) * Math.sin(dLon / 2) ** 2;
+  return 2 * R_EARTH * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+// Puntos originales con distancia acumulada (los saltos entre segmentos no suman distancia)
+function rawWithDist(segments){
+  const out = []; let off = 0;
+  segments.forEach((seg, si) => seg.forEach((p, i) => {
+    if (i > 0) off += hav(seg[i - 1], p);
+    out.push({lat: p.lat, lon: p.lon, ele: p.ele, time: p.time, d: off, seg: si});
+  }));
+  return out;
+}
+// Remuestreo equiespaciado a lo largo del track
+function resample(segments, step){
+  const out = []; let offset = 0;
+  segments.forEach((seg, si) => {
+    out.push({lat: seg[0].lat, lon: seg[0].lon, d: offset, seg: si});
+    let acc = 0; // distancia desde el último punto emitido
+    for (let i = 1; i < seg.length; i++){
+      const a = seg[i - 1], b = seg[i], L = hav(a, b);
+      if (L === 0) continue;
+      let pos = step - acc;
+      while (pos <= L){
+        const t = pos / L;
+        out.push({lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t, d: offset + pos, seg: si});
+        pos += step;
+      }
+      acc = L - (pos - step);
+      offset += L;
+    }
+    const last = seg[seg.length - 1];
+    if (out[out.length - 1].d < offset - 1e-6) out.push({lat: last.lat, lon: last.lon, d: offset, seg: si});
+  });
+  return out;
+}
+// D+ / D− con umbral de histéresis; se reinicia en cada segmento
+function gainLoss(pts, key, thr){
+  let up = 0, down = 0, ref = null, seg = null;
+  for (const p of pts){
+    const e = p[key];
+    if (e == null || !Number.isFinite(e)) continue;
+    if (p.seg !== seg || ref == null){ ref = e; seg = p.seg; continue; }
+    if (e - ref >= thr && e > ref){ up += e - ref; ref = e; }
+    else if (ref - e >= thr && e < ref){ down += ref - e; ref = e; }
+    else if (thr === 0) ref = e;
+  }
+  return {up, down};
+}
+
+/* =================== Lectura GPX =================== */
+function parseGPX(text, fileName){
+  const xml = new DOMParser().parseFromString(text, 'application/xml');
+  if (xml.getElementsByTagName('parsererror').length) throw new Error('XML no válido');
+  const byTag = (root, tag) => Array.from(root.getElementsByTagNameNS('*', tag));
+  const pt = el => {
+    const ele = byTag(el, 'ele')[0], time = byTag(el, 'time')[0];
+    const e = ele ? parseFloat(ele.textContent) : NaN;
+    return {lat: parseFloat(el.getAttribute('lat')), lon: parseFloat(el.getAttribute('lon')),
+            ele: Number.isFinite(e) ? e : null, time: time ? time.textContent.trim() : null};
+  };
+  const valid = p => Number.isFinite(p.lat) && Number.isFinite(p.lon);
+  const out = [];
+  // Un "track" por cada <trk> (o <rte>) del archivo
+  const trks = byTag(xml, 'trk');
+  trks.forEach((trk, k) => {
+    const segs = byTag(trk, 'trkseg').map(s => byTag(s, 'trkpt').map(pt).filter(valid)).filter(s => s.length > 1);
+    if (!segs.length) return;
+    // Nombre por defecto = nombre del archivo (editable luego en la lista)
+    out.push({name: trks.length > 1 ? `${fileName} (${k + 1})` : fileName, segments: segs});
+  });
+  if (!out.length){
+    const rtes = byTag(xml, 'rte');
+    rtes.forEach((rte, k) => {
+      const pts = byTag(rte, 'rtept').map(pt).filter(valid);
+      if (pts.length > 1) out.push({name: rtes.length > 1 ? `${fileName} (${k + 1})` : fileName, segments: [pts]});
+    });
+  }
+  if (!out.length){ // último recurso: waypoints en secuencia
+    const pts = byTag(xml, 'wpt').map(pt).filter(valid);
+    if (pts.length > 1) out.push({name: fileName, segments: [pts]});
+  }
+  if (!out.length) throw new Error('no contiene trkpt/rtept');
+  return out;
+}
+
+/* =================== DEM: Terrarium =================== */
+const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+const tileCache = new Map();
+function loadTile(z, x, y){
+  const key = `${z}/${x}/${y}`;
+  if (tileCache.has(key)) return tileCache.get(key);
+  const p = new Promise(res => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = c.height = 256;
+        const ctx = c.getContext('2d', {willReadFrequently: true});
+        ctx.drawImage(img, 0, 0);
+        const d = ctx.getImageData(0, 0, 256, 256).data, e = new Float32Array(65536);
+        for (let i = 0; i < 65536; i++) e[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
+        res(e);
+      } catch (err){ res(null); }
+    };
+    img.onerror = () => res(null);
+    img.src = TERRARIUM.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+  });
+  tileCache.set(key, p);
+  p.then(v => { if (!v) tileCache.delete(key); });
+  return p;
+}
+function bilinear(get, x, y){
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+  const a = get(x0, y0), b = get(x0 + 1, y0), c = get(x0, y0 + 1), d = get(x0 + 1, y0 + 1);
+  if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d))
+    return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy;
+  const nn = get(Math.round(x), Math.round(y));
+  return Number.isFinite(nn) ? nn : null;
+}
+async function sampleTerrarium(points, z){
+  const n = 256 * 2 ** z, px = new Float64Array(points.length), py = new Float64Array(points.length), need = new Set();
+  points.forEach((p, i) => {
+    const s = Math.sin(p.lat * RAD);
+    px[i] = (p.lon + 180) / 360 * n - 0.5;
+    py[i] = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n - 0.5;
+    const x0 = Math.floor(px[i]), y0 = Math.floor(py[i]);
+    for (const [ix, iy] of [[x0, y0], [x0 + 1, y0], [x0, y0 + 1], [x0 + 1, y0 + 1]])
+      need.add(`${Math.floor(ix / 256)}/${Math.floor(iy / 256)}`);
+  });
+  const tiles = new Map(); let done = 0;
+  await Promise.all([...need].map(async k => {
+    const [tx, ty] = k.split('/').map(Number);
+    tiles.set(k, await loadTile(z, tx, ty));
+    if (++done % 10 === 0) setStatus(`Descargando DEM… ${done}/${need.size} teselas`);
+  }));
+  const get = (ix, iy) => {
+    const tx = Math.floor(ix / 256), ty = Math.floor(iy / 256), t = tiles.get(`${tx}/${ty}`);
+    return t ? t[(iy - ty * 256) * 256 + (ix - tx * 256)] : NaN;
+  };
+  const missing = [...tiles.values()].filter(v => !v).length;
+  if (missing) console.warn(`${missing} teselas Terrarium no disponibles`);
+  return points.map((p, i) => bilinear(get, px[i], py[i]));
+}
+
+/* =================== DEM: GeoTIFF local =================== */
+function projDefFor(code){
+  code = String(code ?? '').trim();
+  if (!code) return null;
+  if (code.startsWith('+proj')) return code;
+  const n = parseInt(code.replace(/^EPSG:/i, ''), 10);
+  if ([4326, 4258, 4674, 5360, 4190, 4979].includes(n)) return 'GEOG';
+  if (n >= 32601 && n <= 32660) return `+proj=utm +zone=${n - 32600} +datum=WGS84 +units=m +no_defs`;
+  if (n >= 32701 && n <= 32760) return `+proj=utm +zone=${n - 32700} +south +datum=WGS84 +units=m +no_defs`;
+  if (n >= 31977 && n <= 31985) return `+proj=utm +zone=${n - 31960} +south +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs`;
+  if (n >= 31965 && n <= 31976) return `+proj=utm +zone=${n - 31954} +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs`;
+  if (n === 5361) return '+proj=utm +zone=19 +south +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs';
+  if (n === 5362) return '+proj=utm +zone=18 +south +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs';
+  if (n === 3857 || n === 900913) return '+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +no_defs';
+  if (n === 3031) return '+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=0 +k=1 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs';
+  return null;
+}
+async function loadTiff(file){
+  setStatus(`Leyendo ${file.name}…`);
+  const tiff = await GeoTIFF.fromBlob(file);
+  const image = await tiff.getImage();
+  const keys = image.getGeoKeys() || {};
+  const manual = $('#epsgInput').value.trim();
+  const code = manual || keys.ProjectedCSTypeGeoKey || keys.GeographicTypeGeoKey;
+  const def = projDefFor(code);
+  if (!def) throw new Error(`CRS no reconocido (${code || 'sin GeoKeys'}). Indica el EPSG o una cadena proj4, o reproyecta a EPSG:4326.`);
+  const [ox, oy] = image.getOrigin(), [rx, ry] = image.getResolution();
+  const geog = def === 'GEOG';
+  const conv = geog ? null : proj4('EPSG:4326', def);
+  const T = {
+    name: file.name, image, ox, oy, rx, ry, w: image.getWidth(), h: image.getHeight(),
+    nodata: image.getGDALNoData(), code: manual || code, blocks: new Map(),
+    toCRS: geog ? (lon, lat) => [lon, lat] : (lon, lat) => conv.forward([lon, lat]),
+    toLL: geog ? (x, y) => [x, y] : (x, y) => conv.inverse([x, y]),
+  };
+  // Extensión en el mapa
+  tiffExtentLayer.clearLayers();
+  const ring = [];
+  const corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  for (let k = 0; k < 4; k++){ // densificar bordes (útil para 3031 o UTM)
+    const [a, b] = [corners[k], corners[(k + 1) % 4]];
+    for (let s = 0; s < 10; s++){
+      const fx = a[0] + (b[0] - a[0]) * s / 10, fy = a[1] + (b[1] - a[1]) * s / 10;
+      const [lon, lat] = T.toLL(ox + fx * T.w * rx, oy + fy * T.h * ry);
+      ring.push([lat, lon]);
+    }
+  }
+  const poly = L.polygon(ring, {color: '#444', weight: 1.5, dashArray: '5 4', fill: false, interactive: false}).addTo(tiffExtentLayer);
+  const px = Math.abs(rx) * (geog ? 111320 : 1);
+  $('#tiffInfo').innerHTML = `<b>${file.name}</b><br>${T.w}×${T.h} px · ${geog ? 'EPSG:' + (T.code) + ' (geográfico)' : 'CRS ' + T.code} · píxel ≈ ${fmt(px, 1)} m${T.nodata != null ? ' · nodata ' + T.nodata : ''}`;
+  if (!state.tracks.length) map.fitBounds(poly.getBounds());
+  return T;
+}
+const BLOCK = 512;
+function readBlock(T, bx, by){
+  const key = `${bx}/${by}`;
+  if (T.blocks.has(key)) return T.blocks.get(key);
+  const c0 = bx * BLOCK, r0 = by * BLOCK, c1 = Math.min(T.w, c0 + BLOCK), r1 = Math.min(T.h, r0 + BLOCK);
+  const p = T.image.readRasters({window: [c0, r0, c1, r1], samples: [0], interleave: false})
+    .then(r => ({data: r[0], w: c1 - c0}));
+  T.blocks.set(key, p);
+  return p;
+}
+async function sampleTiff(points, T){
+  const cx = new Float64Array(points.length), cy = new Float64Array(points.length), need = new Set();
+  points.forEach((p, i) => {
+    const [x, y] = T.toCRS(p.lon, p.lat);
+    cx[i] = (x - T.ox) / T.rx - 0.5; cy[i] = (y - T.oy) / T.ry - 0.5;
+    const x0 = Math.floor(cx[i]), y0 = Math.floor(cy[i]);
+    for (const jx of [x0, x0 + 1]) for (const jy of [y0, y0 + 1])
+      if (jx >= 0 && jy >= 0 && jx < T.w && jy < T.h) need.add(`${Math.floor(jx / BLOCK)}/${Math.floor(jy / BLOCK)}`);
+  });
+  const blocks = new Map();
+  await Promise.all([...need].map(async k => { const [bx, by] = k.split('/').map(Number); blocks.set(k, await readBlock(T, bx, by)); }));
+  const nd = T.nodata;
+  const get = (ix, iy) => {
+    if (ix < 0 || iy < 0 || ix >= T.w || iy >= T.h) return NaN;
+    const bx = Math.floor(ix / BLOCK), by = Math.floor(iy / BLOCK), b = blocks.get(`${bx}/${by}`);
+    if (!b) return NaN;
+    const v = b.data[(iy - by * BLOCK) * b.w + (ix - bx * BLOCK)];
+    if (!Number.isFinite(v) || Math.abs(v) > 1e5) return NaN;
+    if (nd != null && Math.abs(v - nd) <= 1e-6 * Math.max(1, Math.abs(nd))) return NaN;
+    return v;
+  };
+  return points.map((p, i) => bilinear(get, cx[i], cy[i]));
+}
+function sampleDEM(points){
+  if (state.demSrc === 'tiff' && state.tiff) return sampleTiff(points, state.tiff);
+  return sampleTerrarium(points, state.zoom);
+}
+function demLabel(){
+  return state.demSrc === 'tiff' && state.tiff ? `GeoTIFF ${state.tiff.name}` : `Terrarium z${state.zoom}`;
+}
+
+/* =================== Procesamiento =================== */
+async function processTrack(t, version){
+  t.raw = rawWithDist(t.segments);
+  const res = resample(t.segments, state.step);
+  const vals = await sampleDEM([...res, ...t.raw]);
+  if (version !== state.version) return false;
+  res.forEach((p, i) => p.dem = vals[i]);
+  t.raw.forEach((p, j) => p.dem = vals[res.length + j]);
+  t.res = res;
+  t.demUsed = demLabel();
+  computeStats(t);
+  return true;
+}
+function computeStats(t){
+  const thr = state.thr;
+  const dem = gainLoss(t.res, 'dem', thr);
+  const gps = gainLoss(t.raw, 'ele', thr);
+  const demVals = t.res.map(p => p.dem).filter(Number.isFinite);
+  const hasGps = t.raw.some(p => Number.isFinite(p.ele));
+  let n = 0, sum = 0, sq = 0;
+  for (const p of t.raw) if (Number.isFinite(p.ele) && Number.isFinite(p.dem)){ const d = p.ele - p.dem; n++; sum += d; sq += d * d; }
+  t.stats = {
+    dist: t.res.length ? t.res[t.res.length - 1].d : 0,
+    demUp: demVals.length ? dem.up : null, demDown: demVals.length ? dem.down : null,
+    gpsUp: hasGps ? gps.up : null, gpsDown: hasGps ? gps.down : null,
+    min: demVals.length ? Math.min(...demVals) : null, max: demVals.length ? Math.max(...demVals) : null,
+    bias: n ? sum / n : null, rmse: n ? Math.sqrt(sq / n) : null,
+    cover: t.res.length ? demVals.length / t.res.length : 0,
+    npts: t.raw.length,
+  };
+}
+async function processAll(){
+  const version = ++state.version;
+  if (!state.tracks.length){ renderAll(); return; }
+  setStatus(`Muestreando DEM (${demLabel()})…`);
+  try {
+    for (const t of state.tracks){
+      const ok = await processTrack(t, version);
+      if (!ok) return;
+    }
+    computeCompare();
+    renderAll();
+    const low = state.tracks.filter(t => t.stats.cover < 0.99);
+    setStatus(low.length ? `Listo. Atención: cobertura DEM incompleta en ${low.length} track(s).` : `Listo · ${state.tracks.length} track(s) · ${demLabel()}`);
+  } catch (err){
+    console.error(err); setStatus('Error al muestrear el DEM: ' + err.message, true);
+  }
+}
+function recomputeStatsOnly(){
+  state.tracks.forEach(t => t.res && computeStats(t));
+  renderAll();
+}
+
+/* =================== Comparación con ruta de referencia =================== */
+const cmpLayer = L.layerGroup().addTo(map);
+function cmpStep(){ return Math.max(3, Math.min(20, state.tol / 3)); }
+function cmpPoints(t){
+  const s = cmpStep();
+  if (!t._cmp || t._cmp.step !== s) t._cmp = {step: s, pts: resample(t.segments, s)};
+  return t._cmp.pts;
+}
+// Proyección local plana (m) y rejilla espacial para búsquedas rápidas
+function toXY(pts, lat0){ const kx = 111320 * Math.cos(lat0 * RAD); return pts.map(p => [p.lon * kx, p.lat * 110574]); }
+function makeGrid(xy, cell){
+  const g = new Map();
+  xy.forEach(([x, y], i) => { const k = Math.floor(x / cell) + ',' + Math.floor(y / cell); let a = g.get(k); if (!a) g.set(k, a = []); a.push(i); });
+  return g;
+}
+function nearMask(srcXY, dstXY, grid, tol){
+  const t2 = tol * tol;
+  return srcXY.map(([x, y]) => {
+    const cx = Math.floor(x / tol), cy = Math.floor(y / tol);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++){
+      const a = grid.get((cx + dx) + ',' + (cy + dy));
+      if (a) for (const i of a){ const ex = dstXY[i][0] - x, ey = dstXY[i][1] - y; if (ex * ex + ey * ey <= t2) return true; }
+    }
+    return false;
+  });
+}
+// Fracción (ponderada por distancia) de intervalos marcados + tramos no marcados como polilíneas
+function weigh(pts, mask){
+  let total = 0, ok = 0; const bad = []; let run = null;
+  for (let i = 0; i < pts.length - 1; i++){
+    const a = pts[i], b = pts[i + 1];
+    if (a.seg !== b.seg){ run = null; continue; }
+    const L = b.d - a.d; total += L;
+    const good = mask[i] && mask[i + 1];
+    if (good) ok += L; else if (mask[i] || mask[i + 1]) ok += L / 2;
+    if (!good){ if (!run){ run = [[a.lat, a.lon]]; bad.push(run); } run.push([b.lat, b.lon]); }
+    else run = null;
+  }
+  return {frac: total ? ok / total : 0, okM: ok, totalM: total, bad};
+}
+function computeCompare(){
+  const ref = state.tracks.find(t => t.id === state.refId);
+  state.tracks.forEach(t => {
+    t.cmp = null;
+    t.line.setStyle({dashArray: ref && t === ref ? '10 7' : null});
+  });
+  if (!ref) return;
+  const tol = state.tol;
+  const rp = cmpPoints(ref), lat0 = rp.reduce((s, p) => s + p.lat, 0) / rp.length;
+  const rXY = toXY(rp, lat0), rGrid = makeGrid(rXY, tol);
+  for (const t of state.tracks){
+    if (t === ref) continue;
+    const tp = cmpPoints(t), tXY = toXY(tp, lat0), tGrid = makeGrid(tXY, tol);
+    const done = weigh(rp, nearMask(rXY, tXY, tGrid, tol));      // ruta cubierta por el track
+    const on = weigh(tp, nearMask(tXY, rXY, rGrid, tol));        // track sobre la ruta
+    t.cmp = {cover: done.frac, coverKm: done.okM / 1000, refKm: done.totalM / 1000, missed: done.bad,
+             off: 1 - on.frac, offKm: (on.totalM - on.okM) / 1000, offParts: on.bad};
+  }
+}
+function renderCmpLayer(){
+  cmpLayer.clearLayers();
+  const t = state.tracks.find(x => x.id === state.selected);
+  if (!t || !t.cmp) return;
+  t.cmp.missed.forEach(seg => L.polyline(seg, {color: '#d00', weight: 7, opacity: .75}).bindTooltip(`Ruta omitida por ${t.name}`, {sticky: true}).addTo(cmpLayer));
+  t.cmp.offParts.forEach(seg => L.polyline(seg, {color: '#6b21a8', weight: 5, opacity: .8, dashArray: '2 6'}).bindTooltip(`${t.name}: fuera de ruta`, {sticky: true}).addTo(cmpLayer));
+}
+function renderRefSel(){
+  const sel = $('#refSel');
+  sel.innerHTML = '<option value="">— ninguna —</option>' + state.tracks.map(t => `<option value="${t.id}" ${t.id === state.refId ? 'selected' : ''}>${escapeHtml(t.name)}</option>`).join('');
+}
+function updateCompare(){ computeCompare(); renderAll(); }
+
+/* =================== Carga de archivos =================== */
+async function addGpxText(text, fileName){
+  const parsed = parseGPX(text, fileName.replace(/\.gpx$/i, ''));
+  const added = [];
+  for (const p of parsed){
+    const color = COLORS[(state.nextId - 1) % COLORS.length];
+    const t = {id: state.nextId++, name: p.name, segments: p.segments, color, visible: true};
+    t.layer = L.featureGroup();
+    t.line = L.polyline(p.segments.map(s => s.map(q => [q.lat, q.lon])), {color, weight: 3.5, opacity: .9})
+      .bindTooltip(t.name, {sticky: true, className: 'trk-tip'})
+      .on('click', () => select(t.id)).addTo(t.layer);
+    const f = p.segments[0][0], ls = p.segments[p.segments.length - 1], l = ls[ls.length - 1];
+    t.startM = L.circleMarker([f.lat, f.lon], {radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1}).bindTooltip('Inicio: ' + t.name).addTo(t.layer);
+    t.endM = L.circleMarker([l.lat, l.lon], {radius: 5, color: color, weight: 3, fillColor: '#fff', fillOpacity: 1}).bindTooltip('Fin: ' + t.name).addTo(t.layer);
+    t.layer.addTo(map);
+    state.tracks.push(t); added.push(t);
+  }
+  return added;
+}
+async function handleGpxFiles(files){
+  const list = [...files].filter(f => /\.gpx$/i.test(f.name));
+  if (!list.length){ setStatus('No se encontraron archivos .gpx', true); return; }
+  const errors = [];
+  for (const f of list){
+    try { await addGpxText(await f.text(), f.name); }
+    catch (e){ errors.push(`${f.name}: ${e.message}`); }
+  }
+  if (errors.length) setStatus('Errores: ' + errors.join(' · '), true);
+  fitAll();
+  await processAll();
+  if (errors.length) setStatus('Errores: ' + errors.join(' · '), true);
+}
+
+/* =================== UI: lista, tabla, perfil =================== */
+function select(id){
+  state.selected = state.selected === id ? null : id;
+  state.tracks.forEach(t => t.line.setStyle({weight: t.id === state.selected ? 6 : 3.5}));
+  const t = state.tracks.find(x => x.id === state.selected);
+  if (t) t.layer.bringToFront();
+  renderList(); renderTable(); renderChart(); renderCmpLayer();
+}
+function renderList(){
+  const el = $('#trkList');
+  if (!state.tracks.length){ el.innerHTML = '<div class="empty">Sin tracks todavía</div>'; return; }
+  el.innerHTML = '';
+  for (const t of state.tracks){
+    const s = t.stats || {};
+    const row = document.createElement('div');
+    row.className = 'trk' + (t.id === state.selected ? ' sel' : '');
+    row.innerHTML = `
+      <input type="checkbox" ${t.visible ? 'checked' : ''} title="Mostrar/ocultar">
+      <input type="color" value="${t.color}" title="Color">
+      <input type="text" class="name" value="${escapeHtml(t.name)}" title="Clic para editar el nombre">
+
+      <div class="acts"><button title="Acercar">⌖</button><button title="Descargar GPX con elevación DEM">⬇</button><button title="Quitar">✕</button></div>
+      <div class="meta">${fmt(s.dist / 1000, 2)} km · DEM <span class="up">+${fmt(s.demUp)}</span> / <span class="down">−${fmt(s.demDown)}</span> m · GPS <span class="up">+${fmt(s.gpsUp)}</span> / <span class="down">−${fmt(s.gpsDown)}</span> m${t.id === state.refId ? ' · <b>ruta de referencia</b>' : t.cmp ? ` · ruta realizada <b>${fmt(t.cmp.cover * 100, 1)} %</b>` : ''}</div>`;
+    const [chk, col, nameIn] = row.querySelectorAll('input');
+    const [bZoom, bDl, bDel] = row.querySelectorAll('button');
+    chk.onchange = () => { t.visible = chk.checked; t.visible ? t.layer.addTo(map) : t.layer.remove(); renderChart(); };
+    col.oninput = () => { t.color = col.value; t.line.setStyle({color: t.color}); t.startM.setStyle({fillColor: t.color}); t.endM.setStyle({color: t.color}); renderTable(); renderChart(); };
+    nameIn.onkeydown = e => { if (e.key === 'Enter' || e.key === 'Escape'){ if (e.key === 'Escape') nameIn.value = t.name; nameIn.blur(); } };
+    nameIn.onchange = () => renameTrack(t, nameIn.value);
+    row.querySelector('.meta').onclick = () => select(t.id);
+    bZoom.onclick = () => map.fitBounds(t.line.getBounds(), {padding: [30, 30]});
+    bDl.onclick = () => exportGpxDem(t);
+    bDel.onclick = () => removeTrack(t.id);
+    el.appendChild(row);
+  }
+}
+function renameTrack(t, name){
+  name = name.trim();
+  if (!name || name === t.name) return;
+  t.name = name;
+  t.line.setTooltipContent(name);
+  t.startM.setTooltipContent('Inicio: ' + name);
+  t.endM.setTooltipContent('Fin: ' + name);
+  renderRefSel(); renderTable(); renderChart(); renderCmpLayer();
+}
+function renderTable(){
+  const tb = $('#tbl tbody');
+  if (!state.tracks.length){ tb.innerHTML = '<tr><td colspan="14" class="empty">Carga archivos GPX para ver los resultados</td></tr>'; return; }
+  tb.innerHTML = state.tracks.map(t => {
+    const s = t.stats || {};
+    return `<tr data-id="${t.id}" class="${t.id === state.selected ? 'sel' : ''}">
+      <td><span class="sw" style="background:${t.color}"></span>${escapeHtml(t.name)}</td>
+      <td>${fmt(s.dist / 1000, 2)}</td>
+      <td class="up">${fmt(s.demUp)}</td><td class="down">${fmt(s.demDown)}</td>
+      <td class="up">${fmt(s.gpsUp)}</td><td class="down">${fmt(s.gpsDown)}</td>
+      <td>${fmt(s.min)}</td><td>${fmt(s.max)}</td>
+      <td>${fmt(s.bias, 1)}</td><td>${fmt(s.rmse, 1)}</td>
+      ${t.id === state.refId ? '<td colspan="2" style="text-align:center"><i>referencia</i></td>'
+        : t.cmp ? `<td title="${fmt(t.cmp.coverKm, 2)} de ${fmt(t.cmp.refKm, 2)} km"><b>${fmt(t.cmp.cover * 100, 1)} %</b></td><td title="${fmt(t.cmp.offKm, 2)} km">${fmt(t.cmp.off * 100, 1)} %</td>`
+        : '<td>—</td><td>—</td>'}
+      <td>${s.cover != null ? fmt(s.cover * 100, 0) + ' %' : '—'}</td><td>${fmt(s.npts)}</td></tr>`;
+  }).join('');
+  tb.querySelectorAll('tr').forEach(tr => tr.onclick = () => select(+tr.dataset.id));
+}
+let chart;
+function renderChart(){
+  const showDem = $('#showDem').checked, showGps = $('#showGps').checked;
+  const datasets = [];
+  for (const t of state.tracks){
+    if (!t.visible || !t.res) continue;
+    const dim = state.selected && state.selected !== t.id;
+    const alpha = dim ? '40' : 'ff';
+    if (showDem) datasets.push({
+      label: `${t.name} · DEM`, trk: t.name, kind: 'DEM',
+      data: t.res.filter(p => Number.isFinite(p.dem)).map(p => ({x: p.d / 1000, y: p.dem, lat: p.lat, lon: p.lon})),
+      borderColor: t.color + alpha, backgroundColor: t.color + alpha, borderWidth: t.id === state.selected ? 2.5 : 1.6, pointRadius: 0, tension: 0,
+    });
+    if (showGps && t.raw.some(p => Number.isFinite(p.ele))) datasets.push({
+      label: `${t.name} · GPS`, trk: t.name, kind: 'GPS',
+      data: t.raw.filter(p => Number.isFinite(p.ele)).map(p => ({x: p.d / 1000, y: p.ele, lat: p.lat, lon: p.lon})),
+      borderColor: t.color + (dim ? '30' : '99'), backgroundColor: t.color + '99', borderWidth: 1.2, borderDash: [4, 3], pointRadius: 0, tension: 0,
+    });
+  }
+  if (!chart){
+    chart = new Chart($('#profile'), {
+      type: 'line',
+      data: {datasets},
+      options: {
+        animation: false, maintainAspectRatio: false, parsing: true, normalized: true,
+        interaction: {mode: 'nearest', axis: 'x', intersect: false},
+        scales: {
+          x: {type: 'linear', title: {display: true, text: 'Distancia (km)'}, ticks: {callback: v => fmt(v, 1)}},
+          y: {title: {display: true, text: 'Elevación (m)'}, ticks: {callback: v => fmt(v)}},
+        },
+        plugins: {
+          legend: {display: false},
+          tooltip: {callbacks: {
+            title: items => items.length ? `${fmt(items[0].parsed.x, 2)} km` : '',
+            label: c => `${c.dataset.trk} (${c.dataset.kind}): ${fmt(c.parsed.y, 1)} m`,
+          }},
+        },
+        onHover: (e, els) => {
+          if (!els.length){ hoverMarker.remove(); return; }
+          const p = chart.data.datasets[els[0].datasetIndex].data[els[0].index];
+          hoverMarker.setLatLng([p.lat, p.lon]).addTo(map);
+        },
+      },
+    });
+    $('#profile').addEventListener('mouseleave', () => hoverMarker.remove());
+  } else {
+    chart.data.datasets = datasets;
+    chart.update('none');
+  }
+}
+function renderAll(){ renderRefSel(); renderList(); renderTable(); renderChart(); renderCmpLayer(); }
+function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])); }
+function fitAll(){
+  const g = L.featureGroup(state.tracks.filter(t => t.visible).map(t => t.line));
+  if (g.getLayers().length) map.fitBounds(g.getBounds(), {padding: [30, 30]});
+}
+function removeTrack(id){
+  const i = state.tracks.findIndex(t => t.id === id);
+  if (i < 0) return;
+  state.tracks[i].layer.remove();
+  state.tracks.splice(i, 1);
+  if (state.selected === id) state.selected = null;
+  if (state.refId === id) state.refId = null;
+  updateCompare();
+}
+
+/* =================== Exportación =================== */
+function download(name, text, type){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], {type}));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function exportCsv(){
+  if (!state.tracks.length) return;
+  // Separador ";" y coma decimal, para abrir directo en Excel en español
+  const n = (v, d = 1) => (v == null || !Number.isFinite(v)) ? '' : v.toFixed(d).replace('.', ',');
+  const rows = [['track', 'dem', 'paso_m', 'umbral_m', 'distancia_km', 'dplus_dem_m', 'dminus_dem_m', 'dplus_gps_m', 'dminus_gps_m', 'min_dem_m', 'max_dem_m', 'sesgo_gps_dem_m', 'rmse_gps_dem_m', 'ruta_referencia', 'tolerancia_m', 'ruta_realizada_pct', 'ruta_realizada_km', 'fuera_de_ruta_pct', 'fuera_de_ruta_km', 'cobertura_dem_pct', 'puntos']];
+  const ref = state.tracks.find(t => t.id === state.refId);
+  const q = s => `"${String(s).replace(/"/g, '""')}"`;
+  for (const t of state.tracks){
+    const s = t.stats || {}, c = t.cmp || {};
+    rows.push([q(t.name), t.demUsed || '', state.step, n(state.thr), n(s.dist / 1000, 3), n(s.demUp), n(s.demDown), n(s.gpsUp), n(s.gpsDown), n(s.min), n(s.max), n(s.bias, 2), n(s.rmse, 2),
+      ref ? (t === ref ? q('(es la referencia)') : q(ref.name)) : '', ref ? state.tol : '',
+      n(c.cover * 100, 1), n(c.coverKm, 3), n(c.off * 100, 1), n(c.offKm, 3), n(s.cover * 100, 1), s.npts]);
+  }
+  download('desnivel_tracks.csv', '﻿' + rows.map(r => r.join(';')).join('\r\n'), 'text/csv;charset=utf-8');
+}
+function exportGpxDem(t){
+  if (!t.raw) return;
+  const esc = s => escapeHtml(s);
+  let out = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Visor GPX + DEM Chile" xmlns="http://www.topografix.com/GPX/1/1">\n<trk><name>${esc(t.name)} (elevación ${esc(t.demUsed)})</name>\n`;
+  let seg = -1;
+  for (const p of t.raw){
+    if (p.seg !== seg){ if (seg >= 0) out += '</trkseg>\n'; out += '<trkseg>\n'; seg = p.seg; }
+    out += `<trkpt lat="${p.lat.toFixed(7)}" lon="${p.lon.toFixed(7)}">${Number.isFinite(p.dem) ? `<ele>${p.dem.toFixed(1)}</ele>` : ''}${p.time ? `<time>${esc(p.time)}</time>` : ''}</trkpt>\n`;
+  }
+  out += '</trkseg>\n</trk>\n</gpx>\n';
+  download(`${t.name.replace(/[^\w\-]+/g, '_')}_dem.gpx`, out, 'application/gpx+xml');
+}
+
+/* =================== Eventos =================== */
+const drop = $('#drop'), gpxInput = $('#gpxInput');
+drop.onclick = () => gpxInput.click();
+gpxInput.onchange = () => { handleGpxFiles(gpxInput.files); gpxInput.value = ''; };
+['dragenter', 'dragover'].forEach(ev => window.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => window.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' || e.target === document.documentElement) drop.classList.remove('over'); }));
+window.addEventListener('drop', e => { drop.classList.remove('over'); if (e.dataTransfer?.files?.length) handleGpxFiles(e.dataTransfer.files); });
+
+document.querySelectorAll('input[name=demSrc]').forEach(r => r.onchange = () => { state.demSrc = r.value; processAll(); });
+$('#zoom').onchange = e => { state.zoom = +e.target.value; if (state.demSrc === 'terrarium') processAll(); };
+$('#tiffInput').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    state.tiff = await loadTiff(f);
+    $('#tiffRadio').disabled = false; $('#tiffRadio').checked = true; state.demSrc = 'tiff';
+    await processAll();
+  } catch (err){ console.error(err); setStatus('GeoTIFF: ' + err.message, true); }
+};
+let debounce;
+$('#step').oninput = e => { clearTimeout(debounce); debounce = setTimeout(() => { const v = +e.target.value; if (v >= 1){ state.step = v; processAll(); } }, 500); };
+$('#thr').oninput = e => { const v = +e.target.value; if (v >= 0){ state.thr = v; recomputeStatsOnly(); } };
+$('#refSel').onchange = e => {
+  state.refId = e.target.value ? +e.target.value : null;
+  if (state.refId && state.selected === state.refId) state.selected = null;
+  updateCompare();
+};
+let tolDebounce;
+$('#tol').oninput = e => { clearTimeout(tolDebounce); tolDebounce = setTimeout(() => { const v = +e.target.value; if (v >= 1){ state.tol = v; updateCompare(); } }, 300); };
+$('#showDem').onchange = renderChart; $('#showGps').onchange = renderChart;
+$('#btnFit').onclick = fitAll;
+$('#btnCsv').onclick = exportCsv;
+$('#btnClear').onclick = () => { state.tracks.forEach(t => t.layer.remove()); state.tracks = []; state.selected = null; state.refId = null; renderAll(); setStatus(''); };
+
+renderChart();
+// API mínima para depurar desde la consola
+window.visor = {state, addGpxText, processAll};
+</script>
+</body>
+</html>
